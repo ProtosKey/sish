@@ -3,9 +3,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define SISH_NAME ".sish"
@@ -85,9 +87,8 @@ int path_init(void) {
         home_path, sizeof(home_path), "%s%s%s", home,
         (home_len == 0 || home[home_len - 1] != '/') ? "/" : "", SISH_NAME);
 
-    if (check <= 0 || (size_t)check >= sizeof(home_path)) {
+    if (check < 0 || (size_t)check >= sizeof(home_path))
       goto error_exit;
-    }
 
     sish_path = read_text(home_path);
     if (sish_path == NULL) {
@@ -106,9 +107,8 @@ error_exit:
 }
 
 void path_free(void) {
-  for (size_t i = 0; i < paths.count; i++) {
+  for (size_t i = 0; i < paths.count; i++)
     free(paths.paths[i]);
-  }
   free(paths.paths);
 
   paths.count = 0;
@@ -118,4 +118,39 @@ void path_free(void) {
 
 const path_t *path_get(void) { return &paths; }
 
-char *path_resolve(const char *cmd);
+static bool is_executable(const char *path) {
+  struct stat st;
+  if (stat(path, &st) != 0)
+    return false;
+  if (!S_ISREG(st.st_mode))
+    return false;
+  return access(path, X_OK) == 0;
+}
+
+char *path_resolve(const char *cmd) {
+  if (cmd == NULL || cmd[0] == '\0')
+    goto error_exit;
+
+  if (strchr(cmd, '/') != NULL)
+    return is_executable(cmd) ? strdup(cmd) : NULL;
+
+  for (size_t i = 0; i < paths.count; i++) {
+    const char *path = paths.paths[i];
+    size_t path_size = strlen(path);
+
+    char buffer[PATH_MAX];
+    int check =
+        snprintf(buffer, sizeof(buffer), "%s%s%s", path,
+                 path_size > 0 && path[path_size - 1] != '/' ? "/" : "", cmd);
+
+    if (check < 0)
+      goto error_exit;
+    if ((size_t)check >= sizeof(buffer))
+      continue;
+
+    if (is_executable(buffer))
+      return strdup(buffer);
+  }
+error_exit:
+  return NULL;
+}
