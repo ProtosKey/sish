@@ -85,18 +85,15 @@ int write_all(int fd, const void *buffer, size_t size) {
   size_t total_bytes = 0;
   ssize_t bytes_write = 0;
   while (1) {
-    if (total_bytes >= size) {
+    if (total_bytes >= size)
       break;
-    }
 
     bytes_write = write(fd, ptr + total_bytes, size - total_bytes);
-    if (bytes_write == 0) {
+    if (bytes_write == 0)
       return -1;
-    }
     if (bytes_write == -1) {
-      if (errno == EINTR) {
+      if (errno == EINTR)
         continue;
-      }
       return -1;
     }
     total_bytes += (size_t)bytes_write;

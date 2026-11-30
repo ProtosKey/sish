@@ -15,6 +15,7 @@ add_executable(sish
     src/main.c
     src/system/path.c
     src/utils/file_utils.c
+    src/utils/logger.c
     src/lexer/lexer.c
     src/parser/parser.c
 )
