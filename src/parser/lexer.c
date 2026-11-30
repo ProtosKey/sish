@@ -92,8 +92,24 @@ error_memory_exit:
   return LEX_ERR_NOMEM;
 }
 
+static int add_operation(token_list_t *out, token_type_t type,
+                         const char *str) {
+  char *copy = strdup(str);
+  if (copy == NULL)
+    return -1;
+  if (add_token(out, type, copy) != 0) {
+    free(copy);
+    return -1;
+  }
+  return 0;
+}
+
 lexer_status_t lexer_tokenize(const char *input, token_list_t *out) {
+  if (input == NULL || out == NULL)
+    return LEX_ERR_NOMEM;
+
   size_t i = 0;
+  *out = (token_list_t){0};
   while (input[i] != '\0') {
     if (input[i] == ' ' || input[i] == '\t' || input[i] == '\n')
       i++;
@@ -101,35 +117,42 @@ lexer_status_t lexer_tokenize(const char *input, token_list_t *out) {
       i++;
       if (input[i] == '&') {
         i++;
-        add_token(out, AND, strdup("&&"));
-      } else
-        add_token(out, BACKGROUND, strdup("&"));
+        if (add_operation(out, AND, "&&") != 0)
+          goto error_nomem;
+      } else if (add_operation(out, BACKGROUND, "&") != 0)
+        goto error_nomem;
     } else if (input[i] == '|') {
       i++;
       if (input[i] == '|') {
         i++;
-        add_token(out, OR, strdup("||"));
-      } else
-        add_token(out, PIPE, strdup("|"));
+        if (add_operation(out, OR, "||") != 0)
+          goto error_nomem;
+      } else if (add_operation(out, PIPE, "|") != 0)
+        goto error_nomem;
     } else if (input[i] == '>') {
       i++;
       if (input[i] == '>') {
         i++;
-        add_token(out, APPEND, strdup(">>"));
-      } else
-        add_token(out, OUT, strdup(">"));
+        if (add_operation(out, APPEND, ">>") != 0)
+          goto error_nomem;
+      } else if (add_operation(out, OUT, ">") != 0)
+        goto error_nomem;
     } else if (input[i] == '<') {
       i++;
-      add_token(out, IN, strdup("<"));
+      if (add_operation(out, IN, "<") != 0)
+        goto error_nomem;
     } else if (input[i] == ';') {
       i++;
-      add_token(out, NEXT, strdup(";"));
+      if (add_operation(out, NEXT, ";") != 0)
+        goto error_nomem;
     } else if (input[i] == '(') {
       i++;
-      add_token(out, LPAREN, strdup("("));
+      if (add_operation(out, LPAREN, "(") != 0)
+        goto error_nomem;
     } else if (input[i] == ')') {
       i++;
-      add_token(out, RPAREN, strdup(")"));
+      if (add_operation(out, RPAREN, ")") != 0)
+        goto error_nomem;
     } else {
       char *word = NULL;
       lexer_status_t status = read_word(input, &i, &word);
@@ -139,12 +162,17 @@ lexer_status_t lexer_tokenize(const char *input, token_list_t *out) {
       }
       if (add_token(out, WORD, word) != 0) {
         free(word);
-        lexer_free(out);
-        return LEX_ERR_NOMEM;
+        goto error_nomem;
       }
     }
   }
-  return 1;
+
+  if (add_token(out, END, NULL) != 0)
+    goto error_nomem;
+  return LEX_OK;
+error_nomem:
+  lexer_free(out);
+  return LEX_ERR_NOMEM;
 }
 
 void lexer_free(token_list_t *list) {
@@ -158,5 +186,3 @@ void lexer_free(token_list_t *list) {
   list->capacity = 0;
   list->tokens = NULL;
 }
-
-const char *lex_token_name(token_type_t type);

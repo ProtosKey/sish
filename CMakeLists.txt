@@ -15,6 +15,7 @@ add_executable(sish
     src/main.c
     src/system/path.c
     src/utils/file_utils.c
+    src/parser/lexer.c
 )
 
 target_include_directories(sish PRIVATE src)

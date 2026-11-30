@@ -37,6 +37,5 @@ typedef enum {
 
 lexer_status_t lexer_tokenize(const char *input, token_list_t *out);
 void lexer_free(token_list_t *list);
-const char *lex_token_name(token_type_t type);
 
 #endif
