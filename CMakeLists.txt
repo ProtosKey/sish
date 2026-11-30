@@ -18,6 +18,11 @@ add_executable(sish
     src/utils/logger.c
     src/lexer/lexer.c
     src/parser/parser.c
+    src/commands/command.c
+    src/commands/cd.c
+    src/commands/exit.c
+    src/commands/jobs.c
+    src/commands/limit.c
 )
 
 target_include_directories(sish PRIVATE src)
