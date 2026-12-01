@@ -26,6 +26,10 @@ add_executable(sish
     src/commands/limit.c
 )
 
+find_library(READLINE_LIB readline REQUIRED)
+
+target_link_libraries(sish PRIVATE ${READLINE_LIB})
+
 target_include_directories(sish PRIVATE src)
 
 target_compile_definitions(sish PRIVATE _POSIX_C_SOURCE=200809L)

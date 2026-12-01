@@ -5,6 +5,7 @@
 #include "utils/file_utils.h"
 #include "utils/logger.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +42,62 @@ static int wait_for_pid(pid_t pid) {
   return 1;
 }
 
+static int redirect_fd(const char *file, int flags, int target_fd) {
+  int fd = open(file, flags, 0644);
+  if (fd == -1) {
+    log_errno("%s", file);
+    return -1;
+  }
+  if (dup2(fd, target_fd) == -1) {
+    log_errno("dup2");
+    close(fd);
+    return -1;
+  }
+  close(fd);
+  return 0;
+}
+
+static int apply_redirects(const ast_node_t *node) {
+  if (node->data.cmd.in_file != NULL &&
+      redirect_fd(node->data.cmd.in_file, O_RDONLY, STDIN_FILENO) != 0)
+    return -1;
+
+  if (node->data.cmd.out_file != NULL &&
+      redirect_fd(node->data.cmd.out_file,
+                  O_WRONLY | O_CREAT |
+                      (node->data.cmd.append ? O_APPEND : O_TRUNC),
+                  STDOUT_FILENO) != 0) {
+    return -1;
+  }
+
+  return 0;
+}
+
+static int exec_builtin(context_t *context, const ast_node_t *node,
+                        const command_t *builtin) {
+  int saved_in = -1;
+  int saved_out = -1;
+
+  if (node->data.cmd.in_file != NULL)
+    saved_in = dup(STDIN_FILENO);
+  if (node->data.cmd.out_file != NULL)
+    saved_out = dup(STDOUT_FILENO);
+
+  int rc = 1;
+  if (apply_redirects(node) == 0)
+    rc = builtin->execute(context, node->data.cmd.argc, node->data.cmd.argv);
+
+  if (saved_in != -1) {
+    dup2(saved_in, STDIN_FILENO);
+    close(saved_in);
+  }
+  if (saved_out != -1) {
+    dup2(saved_out, STDOUT_FILENO);
+    close(saved_out);
+  }
+  return rc;
+}
+
 static int exec_command(context_t *context, const ast_node_t *node) {
   if (context == NULL || node == NULL)
     return 0;
@@ -51,8 +108,7 @@ static int exec_command(context_t *context, const ast_node_t *node) {
 
   const command_t *check_builtin = command_find(node->data.cmd.argv[0]);
   if (check_builtin != NULL)
-    return check_builtin->execute(context, node->data.cmd.argc,
-                                  node->data.cmd.argv);
+    return exec_builtin(context, node, check_builtin);
 
   fflush(NULL);
   pid_t pid = fork();
@@ -63,6 +119,8 @@ static int exec_command(context_t *context, const ast_node_t *node) {
 
   if (pid == 0) {
     signal(SIGINT, SIG_DFL);
+    if (apply_redirects(node) != 0)
+      _exit(1);
     char *command = path_resolve(node->data.cmd.argv[0]);
     if (command == NULL) {
       log_error("%s: command not found", node->data.cmd.argv[0]);
