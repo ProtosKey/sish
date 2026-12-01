@@ -1,5 +1,7 @@
 #include "commands/command.h"
 #include "utils/logger.h"
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -20,6 +22,21 @@ static int cd_exec(context_t *context, size_t argc, char **argv) {
     }
   } else
     target = argv[1];
+
+  char buffer[PATH_MAX];
+  if (target[0] == '~' && (target[1] == '\0' || target[1] == '/')) {
+    const char *home = getenv("HOME");
+    if (home == NULL) {
+      log_error("cd: home not set");
+      return 1;
+    }
+    int n = snprintf(buffer, sizeof(buffer), "%s%s", home, target + 1);
+    if (n < 0 || (size_t)n >= sizeof(buffer)) {
+      log_error("cd: path too long");
+      return 1;
+    }
+    target = buffer;
+  }
 
   if (chdir(target) != 0) {
     log_errno("cd: %s", target);
