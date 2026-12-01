@@ -133,6 +133,85 @@ static int exec_subshell(context_t *context, const ast_node_t *node) {
   return wait_for_pid(pid);
 }
 
+static int exec_pipe(context_t *context, const ast_node_t *node) {
+  if (node == NULL || node->data.pipe.count == 0 ||
+      node->data.pipe.cmds == NULL)
+    return 0;
+
+  size_t count = node->data.pipe.count;
+  pid_t *pids = calloc(count, sizeof(pid_t));
+  if (pids == NULL) {
+    log_errno("calloc");
+    return 1;
+  }
+
+  int prev_read = -1;
+  size_t spawned = 0;
+
+  for (size_t i = 0; i < count; i++) {
+    int pipefd[2] = {-1, -1};
+    bool has_next = (i + 1 < count);
+
+    if (has_next && pipe(pipefd) == -1) {
+      log_errno("pipe");
+      if (prev_read != -1)
+        close(prev_read);
+      break;
+    }
+
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == -1) {
+      log_errno("fork error");
+      if (prev_read != -1)
+        close(prev_read);
+      if (has_next) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+      }
+      break;
+    }
+
+    if (pid == 0) {
+      signal(SIGINT, SIG_DFL);
+
+      if (prev_read != -1) {
+        if (dup2(prev_read, STDIN_FILENO) == -1)
+          _exit(1);
+        close(prev_read);
+      }
+
+      if (has_next) {
+        close(pipefd[0]);
+        if (dup2(pipefd[1], STDOUT_FILENO) == -1)
+          _exit(1);
+        close(pipefd[1]);
+      }
+
+      int status = exec_ast(context, node->data.pipe.cmds[i]);
+      _exit(status);
+    }
+
+    pids[spawned++] = pid;
+    if (prev_read != -1)
+      close(prev_read);
+
+    if (has_next) {
+      close(pipefd[1]);
+      prev_read = pipefd[0];
+    } else {
+      prev_read = -1;
+    }
+  }
+
+  int last_rc = 1;
+  for (size_t i = 0; i < spawned; i++)
+    last_rc = wait_for_pid(pids[i]);
+
+  free(pids);
+  return (spawned == count) ? last_rc : 1;
+}
+
 int exec_ast(context_t *context, const ast_node_t *node) {
   if (context == NULL || node == NULL)
     return 0;
@@ -160,7 +239,7 @@ int exec_ast(context_t *context, const ast_node_t *node) {
     status = exec_commands_background(context, node);
     break;
   case NODE_PIPE:
-    // todo
+    status = exec_pipe(context, node);
     break;
   case NODE_NEXT:
     status = exec_ast(context, node->data.binary.left);
