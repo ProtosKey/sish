@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -73,6 +75,43 @@ static int apply_redirects(const ast_node_t *node) {
   return 0;
 }
 
+static int apply_one_rlimit(int resource, const char *name,
+                            const limit_t *entry) {
+  if (!entry->set)
+    return 0;
+
+  struct rlimit cur;
+  if (getrlimit(resource, &cur) != 0) {
+    log_errno("getrlimit(%s)", name);
+    return -1;
+  }
+
+  struct rlimit next = cur;
+  next.rlim_cur = entry->value;
+  if (cur.rlim_max != RLIM_INFINITY && next.rlim_cur > cur.rlim_max) {
+    log_error("setrlimit(%s): value exceeds hard limit", name);
+    return -1;
+  }
+
+  if (setrlimit(resource, &next) != 0) {
+    log_errno("setrlimit(%s)", name);
+    return -1;
+  }
+  return 0;
+}
+
+static int apply_rlimits(const limits_t *limits) {
+  if (apply_one_rlimit(RLIMIT_NOFILE, "nofile", &limits->nofile) != 0)
+    return -1;
+  if (apply_one_rlimit(RLIMIT_FSIZE, "fsize", &limits->fsize) != 0)
+    return -1;
+  if (apply_one_rlimit(RLIMIT_AS, "as", &limits->as) != 0)
+    return -1;
+  if (apply_one_rlimit(RLIMIT_STACK, "stack", &limits->stack) != 0)
+    return -1;
+  return 0;
+}
+
 static int exec_builtin(context_t *context, const ast_node_t *node,
                         const command_t *builtin) {
   int saved_in = -1;
@@ -121,8 +160,18 @@ static int exec_command(context_t *context, const ast_node_t *node) {
     signal(SIGINT, SIG_DFL);
     if (apply_redirects(node) != 0)
       _exit(1);
+    if (apply_rlimits(&context->limits) != 0)
+      _exit(1);
     char *command = path_resolve(node->data.cmd.argv[0]);
     if (command == NULL) {
+      if (strchr(node->data.cmd.argv[0], '/') != NULL) {
+        struct stat st;
+        if (stat(node->data.cmd.argv[0], &st) == 0) {
+          log_error("%s: permission denied or not executable",
+                    node->data.cmd.argv[0]);
+          _exit(126);
+        }
+      }
       log_error("%s: command not found", node->data.cmd.argv[0]);
       _exit(127);
     }
