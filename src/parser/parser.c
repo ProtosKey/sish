@@ -130,10 +130,12 @@ static parser_status_t parse_unit(const token_list_t *tokens, size_t *i,
   return parse_command(tokens, i, out_node);
 }
 
+#define PIPE_CAPACITY 4
+
 static int pipe_add_cmd(ast_node_t *pipe_node, ast_node_t *cmd) {
   if (pipe_node->data.pipe.count == pipe_node->data.pipe.capacity) {
     size_t new_cap = pipe_node->data.pipe.capacity == 0
-                         ? 4
+                         ? PIPE_CAPACITY
                          : pipe_node->data.pipe.capacity * 2;
     ast_node_t **new_cmds =
         realloc(pipe_node->data.pipe.cmds, new_cap * sizeof(ast_node_t *));
@@ -195,16 +197,14 @@ static parser_status_t parse_pipe(const token_list_t *tokens, size_t *i,
 static parser_status_t parse_and_or(const token_list_t *tokens, size_t *i,
                                     ast_node_t **out_node) {
   *out_node = NULL;
-
   ast_node_t *left = NULL;
   parser_status_t status = parse_pipe(tokens, i, &left);
   if (status != PARSE_OK)
     return status;
 
-  while (*i < tokens->count && (tokens->tokens[*i].type == AND ||
-                                tokens->tokens[*i].type == OR)) {
-    ast_node_type_t op =
-        tokens->tokens[*i].type == AND ? NODE_AND : NODE_OR;
+  while (*i < tokens->count &&
+         (tokens->tokens[*i].type == AND || tokens->tokens[*i].type == OR)) {
+    ast_node_type_t op = tokens->tokens[*i].type == AND ? NODE_AND : NODE_OR;
     (*i)++;
 
     ast_node_t *right = NULL;
@@ -273,7 +273,7 @@ static parser_status_t parse_background_next(const token_list_t *tokens,
       ast_free(right);
       return PARSE_ERR_NOMEM;
     }
-    seq->type = NODE_SEQ;
+    seq->type = NODE_NEXT;
     seq->data.binary.left = left;
     seq->data.binary.right = right;
     left = seq;
@@ -289,8 +289,7 @@ parser_status_t parser_parse(const token_list_t *tokens,
     return PARSE_ERR_SYNTAX;
   *out_root = NULL;
 
-  if (tokens == NULL || tokens->count == 0 ||
-      tokens->tokens[0].type == END) {
+  if (tokens == NULL || tokens->count == 0 || tokens->tokens[0].type == END) {
     return PARSE_EMPTY;
   }
 
@@ -327,7 +326,7 @@ void ast_free(ast_node_t *node) {
     break;
   case NODE_AND:
   case NODE_OR:
-  case NODE_SEQ:
+  case NODE_NEXT:
     ast_free(node->data.binary.left);
     ast_free(node->data.binary.right);
     break;

@@ -1,0 +1,199 @@
+#include "exec/executor.h"
+#include "commands/command.h"
+#include "parser/parser.h"
+#include "system/path.h"
+#include "utils/file_utils.h"
+#include "utils/logger.h"
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+void exec_init(context_t *context) {
+  if (context == NULL)
+    return;
+  memset(context, 0, sizeof(*context));
+  context->next_job_id = 1;
+}
+
+void exec_free(context_t *context) {
+  if (context == NULL)
+    return;
+  free(context->jobs);
+  memset(context, 0, sizeof(*context));
+}
+
+static int wait_for_pid(pid_t pid) {
+  int status = 0;
+  while (waitpid(pid, &status, 0) == -1) {
+    if (errno == EINTR)
+      continue;
+    log_errno("waitpid");
+    return 1;
+  }
+  if (WIFEXITED(status))
+    return WEXITSTATUS(status);
+  if (WIFSIGNALED(status))
+    return 128 + WTERMSIG(status);
+  return 1;
+}
+
+static int exec_command(context_t *context, const ast_node_t *node) {
+  if (context == NULL || node == NULL)
+    return 0;
+
+  if (node->data.cmd.argc == 0 || node->data.cmd.argv == NULL ||
+      node->data.cmd.argv[0] == NULL)
+    return 0;
+
+  const command_t *check_builtin = command_find(node->data.cmd.argv[0]);
+  if (check_builtin != NULL)
+    return check_builtin->execute(context, node->data.cmd.argc,
+                                  node->data.cmd.argv);
+
+  fflush(NULL);
+  pid_t pid = fork();
+  if (pid == -1) {
+    log_errno("fork error");
+    return 1;
+  }
+
+  if (pid == 0) {
+    signal(SIGINT, SIG_DFL);
+    char *command = path_resolve(node->data.cmd.argv[0]);
+    if (command == NULL) {
+      log_error("%s: command not found", node->data.cmd.argv[0]);
+      _exit(127);
+    }
+    execv(command, node->data.cmd.argv);
+    int err = errno;
+    log_errno("%s", command);
+    free(command);
+    _exit((err == ENOENT || err == ENOTDIR) ? 127 : 126);
+  }
+
+  return wait_for_pid(pid);
+}
+
+static int add_job(context_t *context, pid_t pid) {
+  if (context->job_count == context->job_cap) {
+    size_t new_cap = context->job_cap == 0 ? 8 : context->job_cap * 2;
+    jobs_t *new_jobs = realloc(context->jobs, new_cap * sizeof(jobs_t));
+    if (new_jobs == NULL) {
+      log_errno("realloc");
+      return -1;
+    }
+    context->jobs = new_jobs;
+    context->job_cap = new_cap;
+  }
+
+  int id = context->next_job_id++;
+  context->jobs[context->job_count++] = (jobs_t){id, pid};
+  if (isatty(STDIN_FILENO))
+    write_fmt(STDOUT_FILENO, "[%d] %d\n", id, (int)pid);
+  return 0;
+}
+
+static int exec_commands_background(context_t *context,
+                                    const ast_node_t *node) {
+  fflush(NULL);
+  pid_t pid = fork();
+  if (pid == -1) {
+    log_errno("fork error");
+    return 1;
+  }
+
+  if (pid == 0) {
+    signal(SIGINT, SIG_DFL);
+    int status = exec_ast(context, node->data.unary.child);
+    _exit(status);
+  }
+
+  add_job(context, pid);
+  return 0;
+}
+
+static int exec_subshell(context_t *context, const ast_node_t *node) {
+  fflush(NULL);
+  pid_t pid = fork();
+  if (pid == -1) {
+    log_errno("fork error");
+    return 1;
+  }
+
+  if (pid == 0) {
+    signal(SIGINT, SIG_DFL);
+    int status = exec_ast(context, node->data.unary.child);
+    _exit(status);
+  }
+
+  return wait_for_pid(pid);
+}
+
+int exec_ast(context_t *context, const ast_node_t *node) {
+  if (context == NULL || node == NULL)
+    return 0;
+
+  int status = 0;
+  switch (node->type) {
+  case NODE_CMD:
+    status = exec_command(context, node);
+    break;
+  case NODE_AND:
+    status = exec_ast(context, node->data.binary.left);
+    if (context->should_exit)
+      status = context->exit_code;
+    else if (status == 0)
+      status = exec_ast(context, node->data.binary.right);
+    break;
+  case NODE_OR:
+    status = exec_ast(context, node->data.binary.left);
+    if (context->should_exit)
+      status = context->exit_code;
+    else if (status != 0)
+      status = exec_ast(context, node->data.binary.right);
+    break;
+  case NODE_BG:
+    status = exec_commands_background(context, node);
+    break;
+  case NODE_PIPE:
+    // todo
+    break;
+  case NODE_NEXT:
+    status = exec_ast(context, node->data.binary.left);
+    if (context->should_exit)
+      status = context->exit_code;
+    else
+      status = exec_ast(context, node->data.binary.right);
+    break;
+  case NODE_SUBSHELL:
+    status = exec_subshell(context, node);
+    break;
+  }
+
+  context->last_status = status;
+  return status;
+}
+
+void exec_background(context_t *context) {
+  if (context == NULL)
+    return;
+
+  int status = 0;
+  pid_t pid;
+  while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+    for (size_t i = 0; i < context->job_count; i++) {
+      if (context->jobs[i].pid == pid) {
+        if (isatty(STDIN_FILENO))
+          write_fmt(STDOUT_FILENO, "[%d] Done %d\n", context->jobs[i].id,
+                    (int)pid);
+        context->jobs[i] = context->jobs[context->job_count - 1];
+        context->job_count--;
+        break;
+      }
+    }
+  }
+}

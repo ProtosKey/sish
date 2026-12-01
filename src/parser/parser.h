@@ -10,7 +10,7 @@ typedef enum {
   NODE_PIPE,    // |
   NODE_AND,     // &&
   NODE_OR,      // ||
-  NODE_SEQ,     // ;
+  NODE_NEXT,    // ;
   NODE_BG,      // &
   NODE_SUBSHELL // (...)
 } ast_node_type_t;

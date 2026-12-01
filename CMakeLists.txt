@@ -18,6 +18,7 @@ add_executable(sish
     src/utils/logger.c
     src/lexer/lexer.c
     src/parser/parser.c
+    src/exec/executor.c
     src/commands/command.c
     src/commands/cd.c
     src/commands/exit.c
